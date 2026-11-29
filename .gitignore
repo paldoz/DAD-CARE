@@ -99,7 +99,9 @@ supabase_schema.sql
 prisma.config.ts.bak
 scratch/
 
-# PostgreSQL disaster-recovery backups — NEVER commit
+# PostgreSQL disaster-recovery backups ï¿½ NEVER commit
 /backups/
 *.sql
 supabase/.temp/
+.vercel
+.env*

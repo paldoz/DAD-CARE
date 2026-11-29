@@ -19,6 +19,11 @@ import { groupTransactionsInfoReceipts, type Transaction, type ReceiptGroup } fr
 
 export { groupTransactionsInfoReceipts };
 
+// Type guard: distinguishes a pre-grouped ReceiptGroup[] from a raw Transaction[]
+function isReceiptGroupArray(arr: any[]): arr is ReceiptGroup[] {
+    return arr.length > 0 && 'entries' in arr[0] && 'totalMaqalka' in arr[0];
+}
+
 function drawReceiptOnDoc(doc: jsPDF, customer: any, receipt: ReceiptGroup) {
     const pageWidth = 80;
     const margin = 5;
@@ -191,7 +196,7 @@ function drawReceiptOnDoc(doc: jsPDF, customer: any, receipt: ReceiptGroup) {
     doc.text('This is an official document from Dadcare Ledger System.', pageWidth / 2, y, { align: 'center' });
 }
 
-export function downloadCustomerHistoryPDF(customer: any, txns: any[]) {
+export function downloadCustomerHistoryPDF(customer: any, txnsOrReceipts: Transaction[] | ReceiptGroup[]) {
     // We want a multi-page PDF where each page is an 80x200 receipt
     const doc = new jsPDF({
         orientation: 'portrait',
@@ -199,9 +204,17 @@ export function downloadCustomerHistoryPDF(customer: any, txns: any[]) {
         format: [80, 200]
     });
 
-    const receipts = groupTransactionsInfoReceipts(txns);
+    // Accept either pre-grouped ReceiptGroup[] (from the customer page receipts state)
+    // or raw Transaction[] (legacy path). Using pre-grouped receipts is preferred because
+    // it uses the EXACT same openingBalance / closingBalance / titleString the UI already shows.
+    let receipts: ReceiptGroup[];
+    if (isReceiptGroupArray(txnsOrReceipts)) {
+        receipts = txnsOrReceipts as ReceiptGroup[];
+    } else {
+        receipts = groupTransactionsInfoReceipts(txnsOrReceipts as Transaction[]);
+    }
 
-    // Filter to show only receipts that have actual changes
+    // Filter to show only receipts that have actual charges or payments
     const validReceipts = receipts.filter(r => r.totalMaqalka > 0 || r.totalPaid > 0 || r.totalAdjustment > 0);
 
     if (validReceipts.length === 0) {

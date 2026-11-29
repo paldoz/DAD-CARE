@@ -1198,7 +1198,7 @@ export default function CustomerDetailPage() {
                         size="sm"
                         className="h-7 text-[10px] font-black uppercase tracking-widest gap-1.5 rounded-full border-blue-500/20 bg-background hover:bg-blue-500 hover:text-white transition-all shadow-sm"
                         onClick={() => {
-                            import('@/lib/export-pdf').then(m => m.downloadCustomerHistoryPDF(customer, transactions));
+                            import('@/lib/export-pdf').then(m => m.downloadCustomerHistoryPDF(customer, receipts));
                         }}
                     >
                         <FileDown className="w-3 h-3" />
