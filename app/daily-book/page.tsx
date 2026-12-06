@@ -5,6 +5,7 @@ import { mutate as swrMutate } from 'swr';
 import { format, addDays, parseISO, isSameDay } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import { smartCustomerSearch } from '@/lib/search-utils';
+import { buildGlobalActivePositionMap, compareCustomersByGlobalOrder, parseValidTargetPosition } from '@/lib/customer-order';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -446,21 +447,37 @@ function DailyBookPageInner() {
     const handleReorderCustomer = async (customerId: string, e?: React.FormEvent) => {
         if (e) e.preventDefault();
         if (!reorderTargetId.trim()) return;
+
+        let targetPosition: number;
+        try {
+            targetPosition = parseValidTargetPosition(reorderTargetId.trim(), globalActiveOrder.totalActive);
+        } catch (validationErr: any) {
+            toast.error(validationErr.message || 'Invalid target position');
+            return;
+        }
+
         setIsReordering(true);
         try {
             const res = await fetch('/api/customers/reorder', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ customerId, targetCode: reorderTargetId.trim() })
+                body: JSON.stringify({ customerId, targetPosition })
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Failed to reorder');
-            toast.success('Customer reordered successfully!');
+            toast.success(
+                data.changed === false
+                    ? `Customer is already at position #${targetPosition}`
+                    : `Moved customer to exact position #${data.newPosition ?? targetPosition}!`
+            );
             setReorderOpenForId(null);
             setReorderTargetId('');
-            setTimeout(() => mutateInit(), 1500); // Wait 1.5s so spinner shows, then refresh data
+            localStorage.setItem('dadwork_customers_stale', Date.now().toString());
+            window.dispatchEvent(new Event('dadwork_customers_stale'));
+            await mutateInit(undefined, { revalidate: true });
         } catch (err: any) {
             toast.error(err.message);
+        } finally {
             setIsReordering(false);
         }
     };
@@ -876,15 +893,19 @@ function DailyBookPageInner() {
         return true;
     });
 
-    // Sort by numeric customer_code (fast numeric sort)
+    // Canonical global active positions (1..N across all non-deleted customers)
+    const globalActiveOrder = useMemo(
+        () => buildGlobalActivePositionMap(customers),
+        [customers]
+    );
+
+    // Sort by user priority first (display pinning), then canonical global numeric customer_code order
     const sortedCustomers = filteredCustomers.sort((a, b) => {
         const aIsPriority = currentUser?.assigned_customer_ids?.includes(a.id) ? 1 : 0;
         const bIsPriority = currentUser?.assigned_customer_ids?.includes(b.id) ? 1 : 0;
         if (aIsPriority !== bIsPriority) return bIsPriority - aIsPriority;
 
-        const codeA = parseInt(a.customer_code.replace(/\D/g, ''), 10) || 0;
-        const codeB = parseInt(b.customer_code.replace(/\D/g, ''), 10) || 0;
-        return codeA - codeB;
+        return compareCustomersByGlobalOrder(a, b);
     });
 
     // Show all customers without pagination slice
@@ -1051,11 +1072,17 @@ function DailyBookPageInner() {
                                             const note = entries[customer.id]?.note || '';
                                             const isVip = note.toLowerCase().includes('vip');
                                             const vipCaadiInfo = activeVipCaadiCustMap.get(customer.id);
+                                            const globalPos = globalActiveOrder.positionById.get(customer.id);
+                                            const displayPos = globalPos ?? customer.customer_code;
+                                            const isPriorityCustomer = !!currentUser?.assigned_customer_ids?.includes(customer.id);
 
                                             return (
                                                 <div key={customer.id} className="grid grid-cols-12 items-center px-2 md:px-4 py-1 transition-colors hover:bg-blue-100/20 dark:hover:bg-slate-800/30 group border-b border-blue-50/50 dark:border-slate-800/30 last:border-0">
                                                     <div className="col-span-1 md:col-span-2 flex items-center justify-start gap-0.5">
-                                                        <span className="text-[10px] md:text-[11px] font-mono font-bold text-slate-400 dark:text-slate-500 group-hover:text-primary transition-colors">#{customer.customer_code}</span>
+                                                        <span className="text-[10px] md:text-[11px] font-mono font-bold text-slate-400 dark:text-slate-500 group-hover:text-primary transition-colors flex items-center gap-0.5">
+                                                            #{displayPos}
+                                                            {isPriorityCustomer && <span title="Priority-pinned customer (Global position)">⭐</span>}
+                                                        </span>
                                                         {isSuperAdmin && (
                                                             <button
                                                                 title="Remove customer from Daily Book (history preserved)"
@@ -1206,6 +1233,10 @@ function DailyBookPageInner() {
                                                 const note = entries[customer.id]?.note || '';
                                                 const isVip = note.toLowerCase().includes('vip');
                                                 const vipCaadiInfo = activeVipCaadiCustMap.get(customer.id);
+                                                const globalPos = globalActiveOrder.positionById.get(customer.id);
+                                                const displayPos = globalPos ?? customer.customer_code;
+                                                const isPriorityCustomer = !!currentUser?.assigned_customer_ids?.includes(customer.id);
+                                                const hasPriorityPins = (currentUser?.assigned_customer_ids?.length || 0) > 0;
 
                                                 return (
                                                     <div key={customer.id} className={`grid grid-cols-12 items-center px-2 md:px-4 py-1 transition-colors group border-b border-blue-50/50 dark:border-slate-800/30 last:border-0 relative ${(customer.is_unassignable || customer.is_kabarka) ? 'bg-amber-50/40 dark:bg-amber-900/10 hover:bg-amber-100/60 dark:hover:bg-amber-900/20' : 'hover:bg-blue-100/20 dark:hover:bg-slate-800/30'}`}>
@@ -1217,12 +1248,13 @@ function DailyBookPageInner() {
                                                                 }}>
                                                                     <PopoverTrigger asChild>
                                                                         <button className={`text-[10px] md:text-[11px] font-mono font-bold hover:text-primary transition-colors cursor-pointer flex items-center gap-1 ${customer.is_kabarka ? 'text-red-600 dark:text-red-400' : customer.is_unassignable ? 'text-orange-600 dark:text-orange-400' : 'text-slate-400 dark:text-slate-500'}`}>
-                                                                            #{index + 1}
+                                                                            #{displayPos}
+                                                                            {isPriorityCustomer && <span title="Priority-pinned customer (Global position)">⭐</span>}
                                                                             {customer.is_unassignable && <span title="Hidden from Assignments">🚷</span>}
                                                                             {customer.is_kabarka && <span title="Kabarka Mode">➖</span>}
                                                                         </button>
                                                                     </PopoverTrigger>
-                                                                    <PopoverContent side="right" className="w-auto p-3 bg-background/40 backdrop-blur-xl border-border/50 shadow-2xl rounded-xl z-[100] flex flex-col gap-3">
+                                                                    <PopoverContent side="right" className="w-auto max-w-[260px] p-3 bg-background/40 backdrop-blur-xl border-border/50 shadow-2xl rounded-xl z-[100] flex flex-col gap-3">
                                                                         <div className="flex flex-col gap-2 border-b border-border/50 pb-3">
                                                                             <div className="flex items-center justify-between gap-4">
                                                                                 <div className="flex items-center gap-1.5">
@@ -1249,25 +1281,48 @@ function DailyBookPageInner() {
                                                                                 />
                                                                             </div>
                                                                         </div>
-                                                                        <form onSubmit={(e) => handleReorderCustomer(customer.id, e)} className="flex items-center gap-2">
-                                                                            <span className="text-xs font-bold text-muted-foreground ml-1">Move to #</span>
-                                                                            <Input
-                                                                                autoFocus
-                                                                                type="number"
-                                                                                placeholder="e.g. 20"
-                                                                                value={reorderTargetId}
-                                                                                onChange={(e) => setReorderTargetId(e.target.value)}
-                                                                                className="w-16 h-8 text-xs font-bold bg-background/50 border-input shadow-inner"
-                                                                            />
-                                                                            <Button type="submit" disabled={isReordering || !reorderTargetId} size="icon" className="h-8 w-8 rounded-lg shrink-0">
-                                                                                {isReordering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                                                                            </Button>
-                                                                        </form>
+                                                                        {globalPos ? (
+                                                                            <div className="flex flex-col gap-1.5">
+                                                                                <div className="flex items-center justify-between text-[10px] text-muted-foreground px-1">
+                                                                                    <span>Global Pos: <strong className="text-foreground">#{globalPos}</strong> of {globalActiveOrder.totalActive}</span>
+                                                                                    {customer.customer_code !== String(globalPos) && (
+                                                                                        <span className="font-mono opacity-80">ID #{customer.customer_code}</span>
+                                                                                    )}
+                                                                                </div>
+                                                                                {hasPriorityPins && (
+                                                                                    <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400 px-1">
+                                                                                        ⭐ Priority customers are pinned at the top of your view. Move to # targets the global active order (1–{globalActiveOrder.totalActive}).
+                                                                                    </p>
+                                                                                )}
+                                                                                <form onSubmit={(e) => handleReorderCustomer(customer.id, e)} className="flex items-center gap-2">
+                                                                                    <span className="text-xs font-bold text-muted-foreground ml-1">Move to #</span>
+                                                                                    <Input
+                                                                                        autoFocus
+                                                                                        type="number"
+                                                                                        min={1}
+                                                                                        max={globalActiveOrder.totalActive}
+                                                                                        step={1}
+                                                                                        placeholder={`1-${globalActiveOrder.totalActive}`}
+                                                                                        value={reorderTargetId}
+                                                                                        onChange={(e) => setReorderTargetId(e.target.value)}
+                                                                                        className="w-16 h-8 text-xs font-bold bg-background/50 border-input shadow-inner"
+                                                                                    />
+                                                                                    <Button type="submit" disabled={isReordering || !reorderTargetId} size="icon" className="h-8 w-8 rounded-lg shrink-0">
+                                                                                        {isReordering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                                                                                    </Button>
+                                                                                </form>
+                                                                            </div>
+                                                                        ) : (
+                                                                            <p className="text-[10px] text-muted-foreground px-1">
+                                                                                Inactive/deleted customers cannot be reordered.
+                                                                            </p>
+                                                                        )}
                                                                     </PopoverContent>
                                                                 </Popover>
                                                             ) : (
                                                                 <span className={`text-[10px] md:text-[11px] font-mono font-bold group-hover:text-primary transition-colors flex items-center gap-1 ${customer.is_kabarka ? 'text-red-600 dark:text-red-400' : customer.is_unassignable ? 'text-orange-600 dark:text-orange-400' : 'text-slate-400 dark:text-slate-500'}`}>
-                                                                    #{customer.customer_code}
+                                                                    #{displayPos}
+                                                                    {isPriorityCustomer && <span title="Priority-pinned customer (Global position)">⭐</span>}
                                                                     {customer.is_unassignable && <span title="Hidden from Assignments">🚷</span>}
                                                                     {customer.is_kabarka && <span title="Kabarka Mode">➖</span>}
                                                                 </span>

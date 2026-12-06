@@ -7,13 +7,14 @@ import { unstable_cache } from 'next/cache';
 
 const getDailyBookInit = unstable_cache(
     async () => {
-        // Fetch customers sorted by their numeric customer_code (so #1 comes before #2, etc.)
+        // Fetch customers sorted by canonical global numeric customer_code order
         const { rows: customers } = await pool.query(`
           SELECT id, name, customer_code, is_kabarka, is_unassignable, created_at, deleted_at, first_daily_book_date::text as first_daily_book_date
           FROM "Customer"
           ORDER BY 
-            CASE WHEN customer_code ~ '^[0-9]+$' THEN customer_code::int ELSE 9999 END ASC,
-            name ASC
+            CASE WHEN customer_code ~ '^[0-9]+$' THEN customer_code::int ELSE 999999 END ASC,
+            LOWER(COALESCE(name, '')) ASC,
+            id ASC
         `);
 
         // Get the most recent daily-book date (no full history)

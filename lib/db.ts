@@ -5,6 +5,10 @@ import { Pool } from 'pg';
 // on the Supabase free tier and will instantly crash with (EMAXCONNSESSION) on Vercel.
 
 const connectionString = process.env.DATABASE_URL || '';
+const isLocalDb =
+    connectionString.includes('127.0.0.1') ||
+    connectionString.includes('localhost') ||
+    connectionString.includes('sslmode=disable');
 
 declare global {
     // Prevent multiple instances of the pool during hot-reloads in development
@@ -17,7 +21,7 @@ let pool: Pool;
 if (!globalThis.pool) {
     globalThis.pool = new Pool({
         connectionString,
-        ssl: { rejectUnauthorized: false }, 
+        ssl: isLocalDb ? false : { rejectUnauthorized: false }, 
         
         // VERCEL / SERVERLESS OPTIMIZATION:
         // Set max connections low (5) per lambda instance. Vercel scales by spinning up 

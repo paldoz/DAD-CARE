@@ -91,7 +91,7 @@ export async function getCustomers(options: {
     }
 
     // Add sorting logic
-    let orderClause = "ORDER BY CASE WHEN c.customer_code ~ '^[0-9]+$' THEN c.customer_code::int ELSE 9999 END ASC, c.name ASC";
+    let orderClause = "ORDER BY CASE WHEN c.customer_code ~ '^[0-9]+$' THEN c.customer_code::int ELSE 999999 END ASC, LOWER(COALESCE(c.name, '')) ASC, c.id ASC";
     if (tab === 'inactive' && !search) {
         orderClause = "ORDER BY c.deleted_at DESC NULLS LAST"; // Show recently deleted at the top
     }
@@ -105,7 +105,7 @@ export async function getCustomers(options: {
             SELECT (u.assigned_customer_ids @> ARRAY[c.id::text]) AS is_priority
             FROM "User" u WHERE u.username = $${usernameIdx} LIMIT 1
         ) prio ON true`;
-        orderClause = "ORDER BY CASE WHEN prio.is_priority = true THEN 0 ELSE 1 END ASC, CASE WHEN c.customer_code ~ '^[0-9]+$' THEN c.customer_code::int ELSE 9999 END ASC, c.name ASC";
+        orderClause = "ORDER BY CASE WHEN prio.is_priority = true THEN 0 ELSE 1 END ASC, CASE WHEN c.customer_code ~ '^[0-9]+$' THEN c.customer_code::int ELSE 999999 END ASC, LOWER(COALESCE(c.name, '')) ASC, c.id ASC";
     }
     else if (sort === 'best_lacag' || sort === 'best') orderClause = "ORDER BY (COALESCE(lk.total_ledger_debt, 0) - COALESCE(p.total_paid, 0)) ASC, COALESCE(p.total_paid, 0) DESC NULLS LAST";
     else if (sort === 'worst_lacag' || sort === 'worst') orderClause = "ORDER BY (COALESCE(lk.total_ledger_debt, 0) - COALESCE(p.total_paid, 0)) DESC NULLS LAST";
@@ -269,14 +269,32 @@ export async function getCustomers(options: {
                 false as last_receipt_has_payment
             FROM latest_ledger_entries l
         ),
+        global_active_positions AS (
+            SELECT
+                id,
+                ROW_NUMBER() OVER (
+                    ORDER BY
+                        CASE WHEN customer_code ~ '^[0-9]+$' THEN customer_code::int ELSE 999999 END ASC,
+                        LOWER(COALESCE(name, '')) ASC,
+                        id ASC
+                )::int as global_position,
+                COUNT(*) OVER ()::int as total_active_count
+            FROM "Customer"
+            WHERE deleted_at IS NULL
+        ),
         base_customers AS (
             SELECT 
-                c.id, c.name, c.customer_code, c.gender, c.phone, c.created_at, c.deleted_at
+                c.id, c.name, c.customer_code, c.gender, c.phone, c.created_at, c.deleted_at,
+                c.is_kabarka, c.is_unassignable
             FROM "Customer" c
             WHERE ${filterCondition} AND ${searchCondition}
         )
         SELECT 
             c.id, c.name, c.customer_code, c.gender, c.phone, c.created_at, c.deleted_at,
+            COALESCE(c.is_kabarka, false) as is_kabarka,
+            COALESCE(c.is_unassignable, false) as is_unassignable,
+            gap.global_position,
+            gap.total_active_count,
             COALESCE(l.new_debt, 0)::float as current_balance,
             COALESCE(l.type, null) as last_transaction_type,
             COALESCE(p.total_paid, 0)::float as total_paid,
@@ -366,6 +384,7 @@ export async function getCustomers(options: {
 
         LEFT JOIN gs_scores gs ON c.id::text = gs.customer_id::text
         LEFT JOIN reliability_scores rs ON c.id::text = rs.customer_id::text
+        LEFT JOIN global_active_positions gap ON c.id = gap.id
         ${priorityJoin}
         ${orderClause}
         LIMIT $${limitIdx} OFFSET $${offsetIdx};

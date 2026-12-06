@@ -55,11 +55,11 @@ export const POST = trackApiRoute('/api/customers/toggle-status', async (request
             
             // Revalidate caches
             revalidatePath('/api/customers');
+            revalidatePath('/api/daily-book-init');
             revalidatePath('/api/dashboard');
-            // @ts-ignore
-            revalidateTag('customers');
-            // @ts-ignore
-            revalidateTag('dashboard');
+            revalidateTag('customers', { expire: 0 });
+            revalidateTag('daily-book-init', { expire: 0 });
+            revalidateTag('dashboard', { expire: 0 });
             
             return NextResponse.json({ success: true });
         } catch (error) {

@@ -21,6 +21,7 @@ import useSWR from 'swr';
 import useSWRInfinite from 'swr/infinite';
 import { Switch } from '@/components/ui/switch';
 import { AnimatedBackground } from '@/components/animated-background';
+import { parseValidTargetPosition } from '@/lib/customer-order';
 
 const fetcher = async (url: string) => {
     // Cookie-only auth (credentials: include) — NO x-session-token header.
@@ -43,6 +44,8 @@ interface Customer {
     id: string;
     name: string;
     customer_code: string;
+    global_position?: number | null;
+    total_active_count?: number | null;
     gender?: string;
     phone?: string;
     avatar_url?: string;
@@ -243,27 +246,49 @@ export default function CustomersPage() {
         }
     };
 
-    const handleReorderCustomer = async (customerId: string, e?: React.FormEvent) => {
+    const handleReorderCustomer = async (customerId: string, e?: React.FormEvent, maxActive?: number | null) => {
         if (e) {
             e.preventDefault();
             e.stopPropagation();
         }
         if (!reorderTargetId.trim()) return;
+
+        let targetPosition: number;
+        try {
+            if (maxActive && maxActive > 0) {
+                targetPosition = parseValidTargetPosition(reorderTargetId.trim(), maxActive);
+            } else {
+                const raw = reorderTargetId.trim();
+                if (!/^\d+$/.test(raw) || parseInt(raw, 10) < 1) {
+                    throw new Error('Target position must be a positive whole number');
+                }
+                targetPosition = parseInt(raw, 10);
+            }
+        } catch (validationErr: any) {
+            toast.error(validationErr.message || 'Invalid target position');
+            return;
+        }
+
         setIsReordering(true);
         try {
             const res = await fetch('/api/customers/reorder', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ customerId, targetCode: reorderTargetId.trim() })
+                body: JSON.stringify({ customerId, targetPosition })
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Failed to reorder');
-            toast.success('Customer reordered successfully!');
+            toast.success(
+                data.changed === false
+                    ? `Customer is already at position #${targetPosition}`
+                    : `Moved customer to exact position #${data.newPosition ?? targetPosition}!`
+            );
             setReorderOpenForId(null);
             setReorderTargetId('');
-            setTimeout(() => mutateCustomers(), 1500); // Wait 1.5s so spinner shows, then refresh data
+            await mutateCustomers(undefined, { revalidate: true });
         } catch (err: any) {
             toast.error(err.message);
+        } finally {
             setIsReordering(false);
         }
     };
@@ -663,12 +688,12 @@ export default function CustomersPage() {
                                                     }}>
                                                         <PopoverTrigger asChild>
                                                             <button className="text-[10px] font-bold text-muted-foreground/70 hover:text-primary transition-colors cursor-pointer flex items-center gap-1">
-                                                                #{customer.customer_code}
+                                                                #{customer.global_position ?? customer.customer_code}
                                                                 {customer.is_unassignable && <span title="Hidden from Assignments">🚷</span>}
                                                                 {customer.is_kabarka && <span title="Kabarka Mode">➖</span>}
                                                             </button>
                                                         </PopoverTrigger>
-                                                        <PopoverContent side="right" className="w-auto p-3 bg-background/40 backdrop-blur-xl border-border/50 shadow-2xl rounded-xl z-[100] flex flex-col gap-3">
+                                                        <PopoverContent side="right" className="w-auto max-w-[260px] p-3 bg-background/40 backdrop-blur-xl border-border/50 shadow-2xl rounded-xl z-[100] flex flex-col gap-3">
                                                             <div className="flex flex-col gap-2 border-b border-border/50 pb-3" onClick={e => e.stopPropagation()}>
                                                                 <div className="flex items-center justify-between gap-4">
                                                                     <div className="flex items-center gap-1.5">
@@ -695,12 +720,28 @@ export default function CustomersPage() {
                                                                     />
                                                                 </div>
                                                             </div>
-                                                            <form onSubmit={(e) => handleReorderCustomer(customer.id, e)} className="flex items-center gap-2" onClick={e => e.stopPropagation()}>
+                                                            {customer.global_position != null && (
+                                                                <div className="flex items-center justify-between text-[10px] text-muted-foreground px-1">
+                                                                    <span>Global Pos: <strong className="text-foreground">#{customer.global_position}</strong>{customer.total_active_count ? ` of ${customer.total_active_count}` : ''}</span>
+                                                                    {customer.customer_code !== String(customer.global_position) && (
+                                                                        <span className="font-mono opacity-80">ID #{customer.customer_code}</span>
+                                                                    )}
+                                                                </div>
+                                                            )}
+                                                            {(currentUser?.assigned_customer_ids?.length || 0) > 0 && (
+                                                                <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400 px-1">
+                                                                    ⭐ Move to # targets the global active order (1–{customer.total_active_count || 'N'}), not priority order.
+                                                                </p>
+                                                            )}
+                                                            <form onSubmit={(e) => handleReorderCustomer(customer.id, e, customer.total_active_count)} className="flex items-center gap-2" onClick={e => e.stopPropagation()}>
                                                                 <span className="text-xs font-bold text-muted-foreground ml-1">Move to #</span>
-                                                                <Input 
-                                                                    autoFocus 
-                                                                    type="number" 
-                                                                    placeholder="e.g. 20" 
+                                                                <Input
+                                                                    autoFocus
+                                                                    type="number"
+                                                                    min={1}
+                                                                    max={customer.total_active_count || undefined}
+                                                                    step={1}
+                                                                    placeholder={customer.total_active_count ? `1-${customer.total_active_count}` : 'e.g. 20'}
                                                                     value={reorderTargetId}
                                                                     onChange={(e) => setReorderTargetId(e.target.value)}
                                                                     className="w-16 h-8 text-xs font-bold bg-background/50 border-input shadow-inner"
@@ -714,7 +755,7 @@ export default function CustomersPage() {
                                                 </div>
                                             ) : (
                                                 <span className="text-[10px] font-bold text-muted-foreground/70">
-                                                    #{customer.customer_code}
+                                                    #{customer.global_position ?? customer.customer_code}
                                                 </span>
                                             )}
                                             {customer.phone && (
