@@ -701,12 +701,19 @@ export const POST = trackApiRoute('/api/customers', async (request: Request) => 
 });
 
 export const DELETE = trackApiRoute('/api/customers', async (request: Request) => {
-    const { errorResponse } = await requireSession(request);
+    const { session, errorResponse } = await requireSession(request);
     if (errorResponse) return errorResponse;
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
     const permanent = searchParams.get('permanent') === 'true';
     const restore = searchParams.get('restore') === 'true';
+
+    if ((restore || permanent) && session.role !== 'SUPER_ADMIN') {
+        return NextResponse.json(
+            { error: 'Forbidden – only Super Admin can recover or permanently delete customers' },
+            { status: 403 }
+        );
+    }
 
     try {
         if (restore) {

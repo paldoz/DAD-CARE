@@ -616,46 +616,73 @@ export default function CustomersPage() {
                             if (filterType === 'best' && index < 5) performanceColor = 'bg-emerald-500/10';
                             else if (filterType === 'worst' && index < 5) performanceColor = 'bg-destructive/10';
 
-                            // Inactive customers get action buttons, not a nav link
+                            // Inactive customers: clickable link to details/history, with SUPER_ADMIN-only actions
                             if ((customer as any).is_inactive) {
+                                const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
                                 return (
                                     <div
                                         key={customer.id}
-                                        className="flex items-center gap-3 px-4 py-2.5 bg-muted/10"
+                                        className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 px-4 py-2.5 bg-muted/10 hover:bg-muted/20 transition-colors"
                                     >
-                                        <Avatar className="h-8 w-8 border shrink-0 bg-muted/30 border-border/30">
-                                            <AvatarFallback className="text-xs font-black text-muted-foreground/50">
-                                                {customer.name.substring(0, 1).toUpperCase()}
-                                            </AvatarFallback>
-                                        </Avatar>
-                                        <div className="flex-1 min-w-0">
-                                            <p className="text-xs font-black truncate uppercase text-muted-foreground/60 line-through flex items-center gap-1.5">
-                                                <span className="truncate">{customer.name}</span>
-                                                <span className="no-underline shrink-0 text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-red-500/10 text-red-500 border border-red-500/30">
-                                                    Inactive
-                                                </span>
-                                            </p>
-                                            <p className="text-[10px] text-muted-foreground/40 font-bold">#{customer.customer_code}</p>
-                                        </div>
-                                        <div className="flex items-center gap-1.5 shrink-0">
-                                            <button
-                                                onClick={() => handleRestore(customer.id)}
-                                                disabled={managingCustomerId === customer.id}
-                                                className="flex items-center gap-1 text-[10px] font-black uppercase px-2.5 py-1.5 rounded-lg bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 hover:bg-emerald-500/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                                        <Link
+                                            href={`/customers/${customer.id}`}
+                                            prefetch={false}
+                                            className="flex items-center gap-2.5 sm:gap-3 flex-1 min-w-0 cursor-pointer"
+                                        >
+                                            <Avatar className="h-7 w-7 sm:h-8 sm:w-8 border shrink-0 bg-muted/30 border-border/30">
+                                                <AvatarFallback className="text-[11px] sm:text-xs font-black text-muted-foreground/50">
+                                                    {customer.name.substring(0, 1).toUpperCase()}
+                                                </AvatarFallback>
+                                            </Avatar>
+                                            <div className="flex-1 min-w-0">
+                                                <div className="flex items-start sm:items-center gap-1.5 flex-wrap sm:flex-nowrap">
+                                                    <p className="text-xs font-black uppercase text-muted-foreground/75 line-through break-words whitespace-normal sm:truncate">
+                                                        {customer.name}
+                                                    </p>
+                                                    <span className="shrink-0 text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-red-500/10 text-red-500 border border-red-500/30">
+                                                        Inactive
+                                                    </span>
+                                                </div>
+                                                <p className="text-[10px] text-muted-foreground/50 font-bold mt-0.5">#{customer.customer_code}</p>
+                                            </div>
+                                            {!isSuperAdmin && (
+                                                <ChevronRight className="w-3.5 h-3.5 shrink-0 text-muted-foreground/40" />
+                                            )}
+                                        </Link>
+                                        {isSuperAdmin && (
+                                            <div
+                                                className="flex items-center gap-1.5 shrink-0 pl-9 sm:pl-0"
+                                                onClick={(e) => e.stopPropagation()}
                                             >
-                                                {managingCustomerId === customer.id 
-                                                    ? <><Loader2 className="w-3 h-3 animate-spin" /><span>Recovering...</span></>
-                                                    : <><RotateCcw className="w-3 h-3" /><span>Recover</span></>}
-                                            </button>
-                                            <button
-                                                onClick={() => handlePermanentDelete(customer.id, customer.name)}
-                                                disabled={managingCustomerId === customer.id}
-                                                className="flex items-center gap-1 text-[10px] font-black uppercase px-2.5 py-1.5 rounded-lg bg-red-500/10 text-red-500 border border-red-500/30 hover:bg-red-500/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                                            >
-                                                <Trash2 className="w-3 h-3" />
-                                                Delete Forever
-                                            </button>
-                                        </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.preventDefault();
+                                                        e.stopPropagation();
+                                                        handleRestore(customer.id);
+                                                    }}
+                                                    disabled={managingCustomerId === customer.id}
+                                                    className="flex items-center gap-1 text-[10px] font-black uppercase px-2.5 py-1.5 rounded-lg bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 hover:bg-emerald-500/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                                                >
+                                                    {managingCustomerId === customer.id 
+                                                        ? <><Loader2 className="w-3 h-3 animate-spin" /><span>Recovering...</span></>
+                                                        : <><RotateCcw className="w-3 h-3" /><span>Recover</span></>}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.preventDefault();
+                                                        e.stopPropagation();
+                                                        handlePermanentDelete(customer.id, customer.name);
+                                                    }}
+                                                    disabled={managingCustomerId === customer.id}
+                                                    className="flex items-center gap-1 text-[10px] font-black uppercase px-2.5 py-1.5 rounded-lg bg-red-500/10 text-red-500 border border-red-500/30 hover:bg-red-500/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                                                >
+                                                    <Trash2 className="w-3 h-3" />
+                                                    Delete Forever
+                                                </button>
+                                            </div>
+                                        )}
                                     </div>
                                 );
                             }
