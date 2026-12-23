@@ -22,6 +22,7 @@ import useSWRInfinite from 'swr/infinite';
 import { Switch } from '@/components/ui/switch';
 import { AnimatedBackground } from '@/components/animated-background';
 import { parseValidTargetPosition } from '@/lib/customer-order';
+import { parseCustomerStatusSearch, type CustomerStatusCounts } from '@/lib/customer-status-search';
 
 const fetcher = async (url: string) => {
     // Cookie-only auth (credentials: include) — NO x-session-token header.
@@ -74,6 +75,12 @@ export default function CustomersPage() {
     const [isReordering, setIsReordering] = useState(false);
 
     const { data: maqalPairs } = useSWR<any[]>('/api/maqal-pairs', fetcher, { revalidateOnFocus: false, dedupingInterval: 600000, revalidateIfStale: false });
+    const { data: statusCounts, mutate: mutateStatusCounts } = useSWR<CustomerStatusCounts>(
+        '/api/customers?countsOnly=true',
+        fetcher,
+        { revalidateOnFocus: false, dedupingInterval: 10000 }
+    );
+    const activeStatusSearch = parseCustomerStatusSearch(debouncedSearch);
 
     // Latest pair = the most recently saved pair in the DailyBook (sorted DESC by date, index 0 = newest)
     const latestPair = maqalPairs?.[0] || null;
@@ -196,6 +203,7 @@ export default function CustomersPage() {
             toast.success('Customer restored & IDs updated!');
             // Step 3: Silently refresh the list — no screen freeze
             mutateCustomers((prev: any) => prev ? prev.filter((c: any) => c.id !== customerId) : [], { revalidate: true });
+            mutateStatusCounts(undefined, { revalidate: true });
             
             // Instantly refresh priority trackers across the app
             localStorage.setItem('dadwork_customers_stale', Date.now().toString());
@@ -222,6 +230,7 @@ export default function CustomersPage() {
             if (!res.ok) throw new Error((await res.json()).error || 'Failed');
             toast.success('Customer permanently deleted.');
             mutateCustomers(undefined, { revalidate: true });
+            mutateStatusCounts(undefined, { revalidate: true });
         } catch (err: any) { 
             toast.error(err.message); 
             mutateCustomers(undefined, { revalidate: true }); // Revert on failure
@@ -240,7 +249,10 @@ export default function CustomersPage() {
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Failed to toggle status');
             toast.success(`Successfully updated ${field === 'is_kabarka' ? 'Kabarka' : 'Assignment'} status!`);
-            setTimeout(() => mutateCustomers(), 1500); // Wait 1.5s so spinner shows, then refresh data
+            setTimeout(() => {
+                mutateCustomers();
+                mutateStatusCounts(undefined, { revalidate: true });
+            }, 1500); // Wait 1.5s so spinner shows, then refresh data
         } catch (err: any) {
             toast.error(err.message);
         }
@@ -286,6 +298,7 @@ export default function CustomersPage() {
             setReorderOpenForId(null);
             setReorderTargetId('');
             await mutateCustomers(undefined, { revalidate: true });
+            mutateStatusCounts(undefined, { revalidate: true });
         } catch (err: any) {
             toast.error(err.message);
         } finally {
@@ -308,6 +321,7 @@ export default function CustomersPage() {
             if (e.key === 'dadwork_customers_stale') {
                 if (document.visibilityState === 'visible') {
                     mutateCustomers(undefined, { revalidate: true });
+                    mutateStatusCounts(undefined, { revalidate: true });
                 }
             }
         };
@@ -319,6 +333,7 @@ export default function CustomersPage() {
             if (staleSignal && staleSignal !== lastCheck) {
                 sessionStorage.setItem('customers_last_check', staleSignal);
                 mutateCustomers(undefined, { revalidate: true });
+                mutateStatusCounts(undefined, { revalidate: true });
             }
         };
 
@@ -337,8 +352,9 @@ export default function CustomersPage() {
     // Backend now handles all filtering and sorting!
     const filteredCustomers = customers;
 
-    const activeCustomers = customers.filter((c: any) => !c.is_inactive && !c.is_kabarka);
-    const inactiveCustomers = customers.filter((c: any) => c.is_inactive);
+    // Full-DB counts from /api/customers?countsOnly=true (never limited to the loaded page)
+    const activeCount = statusCounts?.active;
+    const inactiveCount = statusCounts?.inactive;
 
     return (
         <div className="space-y-4 max-w-2xl mx-auto px-1 md:px-0" suppressHydrationWarning>
@@ -354,18 +370,16 @@ export default function CustomersPage() {
                     <div className="flex items-center gap-2 mt-1 flex-wrap">
                         <button 
                             onClick={() => setActiveTab('active')}
-                            className={`text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5 rounded-full transition-colors ${activeTab === 'active' ? 'text-emerald-500 bg-emerald-500/20 ring-1 ring-emerald-500/50' : 'text-emerald-500/60 bg-emerald-500/10 hover:bg-emerald-500/20'}`}
+                            className={`text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5 rounded-full transition-colors ${(activeStatusSearch === 'active' || (!activeStatusSearch && activeTab === 'active')) ? 'text-emerald-500 bg-emerald-500/20 ring-1 ring-emerald-500/50' : 'text-emerald-500/60 bg-emerald-500/10 hover:bg-emerald-500/20'}`}
                         >
-                            Active: {activeCustomers.length}
+                            Active: {activeCount ?? '—'}
                         </button>
-                        {inactiveCustomers.length > 0 && (
-                            <button 
-                                onClick={() => setActiveTab('inactive')}
-                                className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full transition-opacity ${activeTab === 'inactive' ? 'text-red-500 bg-red-500/20 ring-1 ring-red-500/50 opacity-100' : 'text-red-500/60 bg-red-500/10 hover:opacity-100 opacity-60'}`}
-                            >
-                                Inactive: {inactiveCustomers.length}
-                            </button>
-                        )}
+                        <button 
+                            onClick={() => setActiveTab('inactive')}
+                            className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full transition-opacity ${(activeStatusSearch === 'inactive' || (!activeStatusSearch && activeTab === 'inactive')) ? 'text-red-500 bg-red-500/20 ring-1 ring-red-500/50 opacity-100' : 'text-red-500/60 bg-red-500/10 hover:opacity-100 opacity-75'}`}
+                        >
+                            Inactive: {inactiveCount ?? '—'}
+                        </button>
                     </div>
                 </div>
                 <div className="relative z-10 flex items-center gap-2 shrink-0 w-full md:w-auto">
@@ -557,7 +571,7 @@ export default function CustomersPage() {
                             </DropdownMenuContent>
                         </DropdownMenu>
                         {currentUser?.role === 'SUPER_ADMIN' && (
-                            <AddCustomerDialog onSuccess={() => mutateCustomers(undefined, { revalidate: true })} />
+                            <AddCustomerDialog onSuccess={() => { mutateCustomers(undefined, { revalidate: true }); mutateStatusCounts(undefined, { revalidate: true }); }} />
                         )}
                     </div>
                 </div>
@@ -615,7 +629,12 @@ export default function CustomersPage() {
                                             </AvatarFallback>
                                         </Avatar>
                                         <div className="flex-1 min-w-0">
-                                            <p className="text-xs font-black truncate uppercase text-muted-foreground/60 line-through">{customer.name}</p>
+                                            <p className="text-xs font-black truncate uppercase text-muted-foreground/60 line-through flex items-center gap-1.5">
+                                                <span className="truncate">{customer.name}</span>
+                                                <span className="no-underline shrink-0 text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-red-500/10 text-red-500 border border-red-500/30">
+                                                    Inactive
+                                                </span>
+                                            </p>
                                             <p className="text-[10px] text-muted-foreground/40 font-bold">#{customer.customer_code}</p>
                                         </div>
                                         <div className="flex items-center gap-1.5 shrink-0">
@@ -819,7 +838,7 @@ export default function CustomersPage() {
                     </div>
                 )}
                 
-                {customersDataPages && customersDataPages[customersDataPages.length - 1]?.length === 20 && (
+                {!activeStatusSearch && customersDataPages && customersDataPages[customersDataPages.length - 1]?.length === 20 && (
                     <div className="p-4 pt-2">
                         <Button 
                             onClick={() => setSize(size + 1)}

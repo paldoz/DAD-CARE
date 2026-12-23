@@ -10,6 +10,7 @@ import { unstable_cache } from 'next/cache';
 import { trackApiRoute } from '@/lib/egress-tracker';
 import { MAQAL_PAIRS_CTE } from '@/lib/maqal-utils';
 import { getAuthoritativeActiveDailyBookDate } from '@/lib/daily-book-utils';
+import { parseCustomerStatusSearch, type CustomerStatusCounts } from '@/lib/customer-status-search';
 
 import { getAllCustomerStats, getCachedAllCustomerStats } from '@/app/utils/rankHelpers';
 import { z } from 'zod';
@@ -35,7 +36,14 @@ export async function getCustomers(options: {
     username?: string | null;
 }) {
     const { maqalD1, maqalD2, maxAllTimeDate, page = 1, limit = 20, search, tab = 'active', sort, username } = options;
+    const statusSearch = parseCustomerStatusSearch(search);
     const offset = (page - 1) * limit;
+
+    // For exact status keyword searches ("inactive" / "active"), return ALL matching
+    // rows on page 1 so results are never truncated by the 20-row page size.
+    if (statusSearch && page > 1) {
+        return [];
+    }
 
     // ── Parameterised query builder ────────────────────────────────────────────
     // Validate all date-shaped query params: only accept YYYY-MM-DD so they can
@@ -48,8 +56,8 @@ export async function getCustomers(options: {
     const queryParams: any[] = [];
     const addParam = (v: any): number => { queryParams.push(v); return queryParams.length; };
 
-    // search is always $1 when present — searchCondition already hard-codes $1
-    const searchIdx  = search                               ? addParam(`%${search}%`) : null;
+    // search is always $1 when a normal text search is present
+    const searchIdx  = (search && !statusSearch)            ? addParam(`%${search}%`)      : null;
     const d1Idx      = (safeMaqalD1 && safeMaqalD2)         ? addParam(safeMaqalD1)        : null;
     const d2Idx      = (safeMaqalD1 && safeMaqalD2)         ? addParam(safeMaqalD2)        : null;
     const maxDateIdx = safeMaxAllTimeDate                   ? addParam(safeMaxAllTimeDate) : null;
@@ -70,8 +78,12 @@ export async function getCustomers(options: {
 
     // Add filtering based on search and tab
     let filterCondition = "1=1";
-    if (search) {
-        // If searching, show all customers regardless of active/inactive tab
+    if (statusSearch === 'inactive') {
+        filterCondition += " AND c.deleted_at IS NOT NULL";
+    } else if (statusSearch === 'active') {
+        filterCondition += " AND c.deleted_at IS NULL AND COALESCE(c.is_kabarka, false) = false AND COALESCE(c.is_unassignable, false) = false";
+    } else if (search) {
+        // If performing a normal text search, show all customers regardless of active/inactive tab
         filterCondition = "1=1";
     } else if (tab === 'inactive') {
         filterCondition += " AND c.deleted_at IS NOT NULL";
@@ -80,7 +92,7 @@ export async function getCustomers(options: {
     }
 
     let searchCondition = "1=1";
-    if (search) {
+    if (search && !statusSearch) {
         searchCondition = `(
             c.name ILIKE $1 
             OR REPLACE(c.name, ' ', '') ILIKE REPLACE($1, ' ', '') 
@@ -92,7 +104,7 @@ export async function getCustomers(options: {
 
     // Add sorting logic
     let orderClause = "ORDER BY CASE WHEN c.customer_code ~ '^[0-9]+$' THEN c.customer_code::int ELSE 999999 END ASC, LOWER(COALESCE(c.name, '')) ASC, c.id ASC";
-    if (tab === 'inactive' && !search) {
+    if ((tab === 'inactive' && !search) || statusSearch === 'inactive') {
         orderClause = "ORDER BY c.deleted_at DESC NULLS LAST"; // Show recently deleted at the top
     }
 
@@ -130,9 +142,11 @@ export async function getCustomers(options: {
     else if (sort === 'most_kg') orderClause = "ORDER BY total_kg DESC NULLS LAST";
     else if (sort === 'least_kg') orderClause = "ORDER BY total_kg ASC NULLS LAST";
 
-    // Finalise limit / offset — must come after username param (if any)
-    const limitIdx  = addParam(limit);
-    const offsetIdx = addParam(offset);
+    // Finalise limit / offset — skip pagination cap for status keyword searches so
+    // all matching active/inactive customers are returned immediately.
+    const paginationClause = statusSearch
+        ? ''
+        : `LIMIT $${addParam(limit)} OFFSET $${addParam(offset)}`;
 
     const query = `
         -- ── Authoritative holiday-aware Maqal pairs (reads BusinessDay ABSENCE) ─────
@@ -387,7 +401,7 @@ export async function getCustomers(options: {
         LEFT JOIN global_active_positions gap ON c.id = gap.id
         ${priorityJoin}
         ${orderClause}
-        LIMIT $${limitIdx} OFFSET $${offsetIdx};
+        ${paginationClause};
     `;
 
     const { rows } = await pool.query(query, queryParams);
@@ -517,6 +531,31 @@ const getCachedCustomersLedger = unstable_cache(
     { revalidate: 5, tags: ['customers', 'max'] }
 );
 
+export async function getCustomerStatusCounts(): Promise<CustomerStatusCounts> {
+    const { rows } = await pool.query(`
+        SELECT
+            COUNT(*) FILTER (
+                WHERE deleted_at IS NULL
+                  AND COALESCE(is_kabarka, false) = false
+                  AND COALESCE(is_unassignable, false) = false
+            )::int AS active,
+            COUNT(*) FILTER (
+                WHERE deleted_at IS NOT NULL
+            )::int AS inactive,
+            COUNT(*) FILTER (
+                WHERE deleted_at IS NULL
+                  AND (COALESCE(is_kabarka, false) = true OR COALESCE(is_unassignable, false) = true)
+            )::int AS hidden_active
+        FROM "Customer"
+    `);
+    const row = rows[0] || {};
+    return {
+        active: Number(row.active || 0),
+        inactive: Number(row.inactive || 0),
+        hiddenActive: Number(row.hidden_active || 0),
+    };
+}
+
 // Dynamic paginated/sorted data should not be cached on the server, SWR handles it on the client.
 
 export const GET = trackApiRoute('/api/customers', async (request: Request) => {
@@ -524,6 +563,7 @@ export const GET = trackApiRoute('/api/customers', async (request: Request) => {
     if (errorResponse) return errorResponse;
     const { searchParams } = new URL(request.url);
     const isLite = searchParams.get('lite') === 'true';
+    const countsOnly = searchParams.get('countsOnly') === 'true';
     const mode = searchParams.get('mode');
     const maqalD1 = searchParams.get('maqal_d1');
     const maqalD2 = searchParams.get('maqal_d2');
@@ -538,6 +578,13 @@ export const GET = trackApiRoute('/api/customers', async (request: Request) => {
     const sort = searchParams.get('sort') || null;
 
     try {
+        if (countsOnly) {
+            const counts = await getCustomerStatusCounts();
+            const res = NextResponse.json(counts);
+            res.headers.set('Cache-Control', 'private, max-age=0, must-revalidate');
+            return res;
+        }
+
         let customers: any[] = [];
         if (isLite) {
             const customersLite = await getCachedCustomersLite();
