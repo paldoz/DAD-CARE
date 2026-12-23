@@ -649,12 +649,13 @@ export default function CustomerDetailPage() {
     };
 
     const handleRestoreCustomerRequest = () => {
+        if (!isSuperAdmin) return;
         setPendingSecurityAction('restore_customer');
     };
 
     const executeRestoreCustomer = async () => {
         setPendingSecurityAction(null);
-        if (!customer) return;
+        if (!isSuperAdmin || !customer) return;
         setIsRecovering(true);
         try {
             const token = localStorage.getItem('dadwork_session_token') || '';
@@ -991,7 +992,7 @@ export default function CustomerDetailPage() {
                     <ArrowLeft className="w-3.5 h-3.5" /> Back
                 </Button>
                 <div className="flex gap-2">
-                    {customer?.is_inactive && (
+                    {isSuperAdmin && customer?.is_inactive && (
                         <Button 
                             variant="default" 
                             size="sm" 
